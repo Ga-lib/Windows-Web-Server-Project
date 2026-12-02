@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: gcc -O2 -Wall -Wextra -o WinsockServer server.c -lws2_32
+      - name: Start server
+        run: |
+          ./WinsockServer 8080 public > server.log 2>&1 &
+          for i in $(seq 1 20); do curl -s -o /dev/null http://localhost:8080/ && break; sleep 0.5; done
+      - name: Smoke tests
+        run: |
+          set -e
+          check() { code=$(curl -s -o /dev/null -w '%{http_code}' "${@:2}"); echo "$1 -> $code"; [ "$code" = "$1" ] || exit 1; }
+          check 200 http://localhost:8080/
+          check 200 http://localhost:8080/style.css
+          curl -sI http://localhost:8080/style.css | grep -i '^content-type: text/css'
+          check 404 http://localhost:8080/missing.html
+          check 400 --path-as-is http://localhost:8080/../server.c
+          check 400 --path-as-is http://localhost:8080/%2e%2e/server.c
+          check 405 -X POST http://localhost:8080/
+          check 200 -I http://localhost:8080/
+          # 20 parallel requests must all succeed
+          for i in $(seq 1 20); do curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/ & done | sort | uniq -c | tee codes.txt
+          grep -q '20 200' codes.txt
+      - name: Server log
+        if: always()
+        run: cat server.log
